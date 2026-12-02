@@ -202,6 +202,14 @@ func (c *ServeCommand) Command(serverService ServerServiceInterface, monitorServ
 			Required:       true,
 		},
 		{
+			Name:        "trusted-proxy-count",
+			Usage:       "Number of reverse proxies between the internet and this server (e.g. 1 behind Railway, Render, Heroku or a single load balancer). When greater than 0, the client IP used for rate limiting and API key IP allowlists is read from X-Forwarded-For, counting this many hops from the right. Leave at 0 when clients connect directly.",
+			OptType:     types.Int,
+			ConfigKey:   &serveOpts.TrustedProxyCount,
+			FlagDefault: 0,
+			Required:    false,
+		},
+		{
 			Name:      "sep24-jwt-secret",
 			Usage:     `The JWT secret that's used to sign the SEP-24 JWT token`,
 			OptType:   types.String,

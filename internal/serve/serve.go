@@ -77,6 +77,7 @@ type ServeOptions struct {
 	EC256PrivateKey                string
 	Models                         *data.Models
 	CorsAllowedOrigins             []string
+	TrustedProxyCount              int
 	authManager                    auth.AuthManager
 	EmailMessengerClient           message.MessengerClient
 	MessageDispatcher              message.MessageDispatcherInterface
@@ -369,6 +370,17 @@ const (
 	rateLimitWindow       = 20 * time.Second
 )
 
+// clientIPMiddleware decides where the client IP used for rate limiting and API key IP
+// allowlists comes from. With no trusted proxies it is the TCP peer address. Behind proxies it is
+// read from X-Forwarded-For counting trustedProxyCount hops from the right, so values a client
+// adds to the header itself are ignored.
+func clientIPMiddleware(trustedProxyCount int) func(http.Handler) http.Handler {
+	if trustedProxyCount > 0 {
+		return chimiddleware.ClientIPFromXFFTrustedProxies(trustedProxyCount)
+	}
+	return chimiddleware.ClientIPFromRemoteAddr
+}
+
 // rateLimitKeyByClientIP keys a rate limiter by the canonicalized client IP.
 func rateLimitKeyByClientIP(r *http.Request) (string, error) {
 	return httprate.CanonicalizeIP(chimiddleware.GetClientIP(r.Context())), nil
@@ -379,7 +391,7 @@ func handleHTTP(o ServeOptions) *chi.Mux {
 
 	// Middleware
 	mux.Use(middleware.CorsMiddleware(o.CorsAllowedOrigins))
-	mux.Use(chimiddleware.ClientIPFromRemoteAddr)
+	mux.Use(clientIPMiddleware(o.TrustedProxyCount))
 	// Rate limits requests made with the pair <IP, endpoint>.
 	mux.Use(httprate.LimitBy(
 		rateLimitPer20Seconds,
