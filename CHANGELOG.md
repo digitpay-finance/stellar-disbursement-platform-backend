@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- API key IP allowlists no longer trust the caller-controlled left-most `X-Forwarded-For` / `X-Real-IP` value. The client IP now comes from the router's client IP middleware, and a new `TRUSTED_PROXY_COUNT` option (`--trusted-proxy-count`, default `0`) sets how many reverse proxies sit in front of the API so the real client IP is read from the right of `X-Forwarded-For`. This also applies to IP-based rate limiting.
+
 ## [7.1.0](https://github.com/stellar/stellar-disbursement-platform-backend/releases/tag/7.1.0) ([diff](https://github.com/stellar/stellar-disbursement-platform-backend/compare/7.0.0...7.1.0))
 
 ### Added

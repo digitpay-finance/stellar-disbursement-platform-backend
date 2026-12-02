@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/stellar/go-stellar-sdk/clients/horizonclient"
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/network"
@@ -931,4 +932,59 @@ func Test_ServeOptions_stellarExpertBaseURL(t *testing.T) {
 	assert.Equal(t, "https://stellar.expert/explorer/testnet/", ServeOptions{NetworkType: utils.TestnetNetworkType}.stellarExpertBaseURL())
 	assert.Equal(t, "https://stellar.expert/explorer/public/", ServeOptions{NetworkType: utils.PubnetNetworkType}.stellarExpertBaseURL())
 	assert.Equal(t, "https://explorer.example/", ServeOptions{NetworkType: utils.PubnetNetworkType, StellarExpertURL: "https://explorer.example//"}.stellarExpertBaseURL())
+}
+
+func Test_clientIPMiddleware(t *testing.T) {
+	testCases := []struct {
+		name              string
+		trustedProxyCount int
+		remoteAddr        string
+		xForwardedFor     string
+		wantIP            string
+	}{
+		{
+			name:          "no trusted proxies: TCP peer is used and X-Forwarded-For is ignored",
+			remoteAddr:    "203.0.113.9:42",
+			xForwardedFor: "10.0.0.5",
+			wantIP:        "203.0.113.9",
+		},
+		{
+			name:              "one trusted proxy: right-most X-Forwarded-For entry is used",
+			trustedProxyCount: 1,
+			remoteAddr:        "100.64.0.2:42",
+			xForwardedFor:     "10.0.0.5, 203.0.113.9",
+			wantIP:            "203.0.113.9",
+		},
+		{
+			name:              "two trusted proxies: second entry from the right is used",
+			trustedProxyCount: 2,
+			remoteAddr:        "100.64.0.2:42",
+			xForwardedFor:     "10.0.0.5, 203.0.113.9, 100.64.0.1",
+			wantIP:            "203.0.113.9",
+		},
+		{
+			name:              "one trusted proxy but no X-Forwarded-For: no client IP (fail closed)",
+			trustedProxyCount: 1,
+			remoteAddr:        "100.64.0.2:42",
+			wantIP:            "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotIP string
+			handler := clientIPMiddleware(tc.trustedProxyCount)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				gotIP = chimiddleware.GetClientIP(r.Context())
+			}))
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.xForwardedFor != "" {
+				req.Header.Set("X-Forwarded-For", tc.xForwardedFor)
+			}
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			assert.Equal(t, tc.wantIP, gotIP)
+		})
+	}
 }

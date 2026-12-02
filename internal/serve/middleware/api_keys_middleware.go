@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dgraph-io/ristretto"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/stellar/go-stellar-sdk/support/log"
 
 	"github.com/stellar/stellar-disbursement-platform-backend/internal/data"
@@ -152,15 +153,13 @@ func extractToken(r *http.Request) string {
 	return auth
 }
 
+// extractClientIP returns the client IP resolved by the router's ClientIP middleware (configured
+// from the trusted-proxy-count option in serve.handleHTTP), falling back to the TCP peer address.
+// It never reads forwarding headers itself: the left-most X-Forwarded-For value is set by the
+// caller, so trusting it would let anyone holding a key spoof an address on its IP allowlist.
 func extractClientIP(r *http.Request) string {
-	// Check proxy headers first
-	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
-		if ip := r.Header.Get(header); ip != "" {
-			if comma := strings.Index(ip, ","); comma > 0 {
-				ip = ip[:comma]
-			}
-			return strings.TrimSpace(ip)
-		}
+	if ip := chimiddleware.GetClientIP(r.Context()); ip != "" {
+		return ip
 	}
 
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

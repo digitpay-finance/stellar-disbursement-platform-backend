@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -101,6 +102,93 @@ func Test_APIKeyOrJWTAuthenticate_IPRestriction(t *testing.T) {
 
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func Test_APIKeyOrJWTAuthenticate_IPRestrictionIgnoresSpoofedForwardingHeaders(t *testing.T) {
+	t.Parallel()
+	apiKeyModel := setupAPIKeyModel(t)
+
+	expiry := time.Now().Add(1 * time.Hour)
+	keyObj, err := apiKeyModel.Insert(context.Background(),
+		"SpoofKey", []data.APIKeyPermission{data.ReadStatistics},
+		[]string{"10.0.0.5"}, nil, &expiry, "44444444-4444-4444-4444-444444444444",
+	)
+	require.NoError(t, err)
+
+	newRouter := func(clientIPMiddleware func(http.Handler) http.Handler) *chi.Mux {
+		r := chi.NewRouter()
+		if clientIPMiddleware != nil {
+			r.Use(clientIPMiddleware)
+		}
+		r.Use(APIKeyOrJWTAuthenticate(apiKeyModel, jwtAuthWithID("user")))
+		r.Get("/test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		return r
+	}
+
+	testCases := []struct {
+		name               string
+		clientIPMiddleware func(http.Handler) http.Handler
+		remoteAddr         string
+		headers            map[string]string
+		wantStatus         int
+	}{
+		{
+			name:       "🔴 no client IP middleware: X-Forwarded-For set by the caller is ignored",
+			remoteAddr: "203.0.113.9:42",
+			headers:    map[string]string{"X-Forwarded-For": "10.0.0.5"},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "🔴 no client IP middleware: X-Real-IP set by the caller is ignored",
+			remoteAddr: "203.0.113.9:42",
+			headers:    map[string]string{"X-Real-IP": "10.0.0.5"},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:               "🔴 remote-addr mode: X-Forwarded-For set by the caller is ignored",
+			clientIPMiddleware: chimiddleware.ClientIPFromRemoteAddr,
+			remoteAddr:         "203.0.113.9:42",
+			headers:            map[string]string{"X-Forwarded-For": "10.0.0.5"},
+			wantStatus:         http.StatusForbidden,
+		},
+		{
+			name:               "🟢 remote-addr mode: allowed TCP peer",
+			clientIPMiddleware: chimiddleware.ClientIPFromRemoteAddr,
+			remoteAddr:         "10.0.0.5:42",
+			wantStatus:         http.StatusOK,
+		},
+		{
+			name:               "🟢 one trusted proxy: allowed client appended by the proxy",
+			clientIPMiddleware: chimiddleware.ClientIPFromXFFTrustedProxies(1),
+			remoteAddr:         "100.64.0.2:42",
+			headers:            map[string]string{"X-Forwarded-For": "10.0.0.5"},
+			wantStatus:         http.StatusOK,
+		},
+		{
+			name:               "🔴 one trusted proxy: allowed IP spoofed to the left of the real client",
+			clientIPMiddleware: chimiddleware.ClientIPFromXFFTrustedProxies(1),
+			remoteAddr:         "100.64.0.2:42",
+			headers:            map[string]string{"X-Forwarded-For": "10.0.0.5, 203.0.113.9"},
+			wantStatus:         http.StatusForbidden,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			req.Header.Set("Authorization", keyObj.Key)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+
+			newRouter(tc.clientIPMiddleware).ServeHTTP(w, req)
+			assert.Equal(t, tc.wantStatus, w.Code)
+		})
+	}
 }
 
 func Test_APIKeyOrJWTAuthenticate_JWTFallback(t *testing.T) {
